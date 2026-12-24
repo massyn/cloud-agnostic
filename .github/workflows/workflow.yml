@@ -1,0 +1,101 @@
+name: Publish to PyPI
+
+# A pull request builds and checks the package. A push to main also publishes it.
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+# One release at a time, so two pushes cannot pick the same version number.
+concurrency:
+  group: publish-${{ github.ref }}
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+
+      - name: Set the version
+        id: version
+        run: |
+          python .github/scripts/set_version.py
+          version=$(grep -oP '(?<=__version__ = ")[^"]+' src/silverlining/__init__.py)
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - name: Build and check the package
+        run: |
+          pip install -q build twine
+          python -m build
+          python -m twine check --strict dist/*
+
+      - name: Check the built package imports
+        run: |
+          pip install -q --no-deps dist/*.whl
+          python -c "import silverlining; print(silverlining.__version__)"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: dist
+          path: dist/
+
+  publish:
+    needs: build
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    environment: release
+    # Trusted publishing: PyPI accepts a short-lived token from GitHub, so no API token is stored.
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: dist
+          path: dist/
+
+      - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
+
+  # A separate job, so that a failed build, which skips publish, is still reported.
+  notify:
+    needs: [build, publish]
+    if: >-
+      always() && github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+      (needs.publish.result == 'success' || contains(needs.*.result, 'failure'))
+    runs-on: ubuntu-latest
+    permissions: {}
+    steps:
+      - name: Notify ntfy (success)
+        if: needs.publish.result == 'success'
+        continue-on-error: true
+        env:
+          NTFY_BUILD: ${{ secrets.NTFY_BUILD }}
+          VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          curl -fsS --max-time 20 \
+            -H "Title: silverlining" \
+            -H "Tags: white_check_mark" \
+            -d "Publish succeeded: ${VERSION} is on PyPI" \
+            "https://ntfy.sh/${NTFY_BUILD}"
+
+      - name: Notify ntfy (failure)
+        if: needs.publish.result != 'success'
+        continue-on-error: true
+        env:
+          NTFY_BUILD: ${{ secrets.NTFY_BUILD }}
+        run: |
+          curl -fsS --max-time 20 \
+            -H "Title: silverlining" \
+            -H "Priority: high" \
+            -H "Tags: rotating_light" \
+            -d "Publish failed: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}" \
+            "https://ntfy.sh/${NTFY_BUILD}"

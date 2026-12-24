@@ -1,0 +1,14 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "silverlining"
+version = "0.0.1"
+description = "Cloud-agnostic storage, secrets and messaging for Python apps"
+readme = "README.md"
+requires-python = ">=3.10"
+authors = [{ name = "Phil Massyn" }]
+
+[project.urls]
+Repository = "https://github.com/massyn/silverlining"
