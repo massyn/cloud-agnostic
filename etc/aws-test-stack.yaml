@@ -1,0 +1,109 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >-
+  What silverlining's real AWS check (examples/aws.py) needs: a test bucket, and a role that GitHub
+  Actions assumes through OIDC, so that no AWS access key is stored in GitHub.
+
+Parameters:
+  GitHubSubjectPrefix:
+    Type: String
+    # The repository's OIDC subject, from:
+    # gh api repos/OWNER/REPO/actions/oidc/customization/sub -q .sub_claim_prefix
+    Default: repo:massyn@5857157/silverlining@778992559
+  CreateOidcProvider:
+    Type: String
+    Default: "true"
+    AllowedValues: ["true", "false"]
+    Description: Set to false if this account already has a provider for GitHub Actions.
+
+Conditions:
+  NeedsOidcProvider: !Equals [!Ref CreateOidcProvider, "true"]
+
+Resources:
+  GitHubOidcProvider:
+    Type: AWS::IAM::OIDCProvider
+    Condition: NeedsOidcProvider
+    # An account has one of these, and other roles may come to use it.
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      Url: https://token.actions.githubusercontent.com
+      ClientIdList: [sts.amazonaws.com]
+
+  TestBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: AES256
+      LifecycleConfiguration:
+        Rules:
+          - Id: ExpireLeftoverTestFiles
+            Status: Enabled
+            Prefix: silverlining-test/
+            ExpirationInDays: 1
+
+  TestRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              # Referring to the provider also makes CloudFormation create it first.
+              Federated: !If
+                - NeedsOidcProvider
+                - !Ref GitHubOidcProvider
+                - !Sub arn:${AWS::Partition}:iam::${AWS::AccountId}:oidc-provider/token.actions.githubusercontent.com
+            Action: sts:AssumeRoleWithWebIdentity
+            Condition:
+              StringEquals:
+                token.actions.githubusercontent.com:aud: sts.amazonaws.com
+                # Only this repository: its main branch and its own pull requests.
+                token.actions.githubusercontent.com:sub:
+                  - !Sub ${GitHubSubjectPrefix}:ref:refs/heads/main
+                  - !Sub ${GitHubSubjectPrefix}:pull_request
+      Policies:
+        - PolicyName: silverlining-test
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Sid: ListTheTestBucket
+                Effect: Allow
+                Action: s3:ListBucket
+                Resource: !GetAtt TestBucket.Arn
+              - Sid: UseTestFiles
+                Effect: Allow
+                Action: [s3:GetObject, s3:PutObject, s3:DeleteObject]
+                Resource: !Sub ${TestBucket.Arn}/silverlining-test/*
+              - Sid: UseTestParameters
+                Effect: Allow
+                Action: [ssm:GetParameter, ssm:PutParameter, ssm:DeleteParameter]
+                Resource: !Sub arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/silverlining-test/*
+              - Sid: UseTestSecrets
+                Effect: Allow
+                Action:
+                  - secretsmanager:CreateSecret
+                  - secretsmanager:DeleteSecret
+                  - secretsmanager:DescribeSecret
+                  - secretsmanager:GetSecretValue
+                  - secretsmanager:PutSecretValue
+                  - secretsmanager:RestoreSecret
+                Resource: !Sub arn:${AWS::Partition}:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:silverlining-test/*
+
+Outputs:
+  RoleArn:
+    Description: GitHub Actions secret AWS_ROLE_ARN
+    Value: !GetAtt TestRole.Arn
+  BucketName:
+    Description: GitHub Actions secret and .env value SILVERLINING_TEST_BUCKET
+    Value: !Ref TestBucket
+  Region:
+    Description: GitHub Actions secret and .env value AWS_REGION
+    Value: !Ref AWS::Region

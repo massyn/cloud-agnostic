@@ -1,25 +1,65 @@
-"""Cloud-agnostic services for Python apps. This version supports local disk storage only."""
+"""Cloud services for Python apps, chosen by settings rather than code."""
 
-from pathlib import Path
+import os
 
-__version__ = "0.0.1"
-__all__ = ["read", "write"]
+from .errors import (
+    AccessDeniedError,
+    ConfigError,
+    InvalidNameError,
+    InvalidValueError,
+    NotFoundError,
+    SilverliningError,
+)
+from .secrets import Secrets, open_secrets
+from .storage import Storage, open_storage
+
+__version__ = "0.0.2"
+__all__ = [
+    "AccessDeniedError",
+    "Cloud",
+    "ConfigError",
+    "InvalidNameError",
+    "InvalidValueError",
+    "NotFoundError",
+    "Secrets",
+    "SilverliningError",
+    "Storage",
+    "connect",
+]
 
 
-def _local_path(target: str) -> Path:
-    """Return *target* as a path, refusing URLs for backends that do not exist yet."""
-    if "://" in target:
-        raise ValueError(f"Only local paths are supported in {__version__}: {target}")
-    return Path(target)
+class Cloud:
+    """The services an app is connected to."""
+
+    def __init__(self, *, storage: Storage | None = None, secrets: Secrets | None = None) -> None:
+        """Hold the services given. An app's tests can pass their own fakes here."""
+        self._storage = storage
+        self._secrets = secrets
+
+    @property
+    def storage(self) -> Storage:
+        if self._storage is None:
+            raise ConfigError("Storage is not set: pass storage= or set SILVERLINING_STORAGE")
+        return self._storage
+
+    @property
+    def secrets(self) -> Secrets:
+        if self._secrets is None:
+            raise ConfigError("Secrets are not set: pass secrets= or set SILVERLINING_SECRETS")
+        return self._secrets
 
 
-def write(target: str, data: bytes) -> None:
-    """Write *data* to *target*, creating parent folders."""
-    path = _local_path(target)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_bytes(data)
+def connect(*, storage: str | None = None, secrets: str | None = None) -> Cloud:
+    """Connect each service to the backend its URL names.
 
-
-def read(target: str) -> bytes:
-    """Return the contents of *target*."""
-    return _local_path(target).read_bytes()
+    A service left out is read from ``SILVERLINING_STORAGE`` or ``SILVERLINING_SECRETS``. A service
+    with no setting raises ``ConfigError`` only when it is used.
+    """
+    if storage is None:
+        storage = os.environ.get("SILVERLINING_STORAGE") or None
+    if secrets is None:
+        secrets = os.environ.get("SILVERLINING_SECRETS") or None
+    return Cloud(
+        storage=None if storage is None else open_storage(storage),
+        secrets=None if secrets is None else open_secrets(secrets),
+    )

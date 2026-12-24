@@ -15,11 +15,83 @@ concurrency:
   group: publish-${{ github.ref }}
 
 jobs:
+  # Every backend's behaviour, with AWS faked. The oldest and newest Python supported.
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        python-version: ["3.10", "3.15"]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Install
+        run: pip install -q -e ".[test]"
+
+      - name: Test
+        run: pytest -q
+
+  # The same calls against real AWS, as the role made by etc/aws-test-stack.yaml.
+  aws:
+    needs: test
+    runs-on: ubuntu-latest
+    # Runs share one Secrets Manager name, so take turns.
+    concurrency:
+      group: aws-test
+    permissions:
+      contents: read
+      id-token: write # To assume the AWS role through OIDC.
+    env:
+      AWS_ROLE_ARN: ${{ secrets.AWS_ROLE_ARN }}
+      SILVERLINING_TEST_BUCKET: ${{ secrets.SILVERLINING_TEST_BUCKET }}
+    steps:
+      # Dependabot and forks are not given secrets. A push to main always is, so it must pass.
+      - name: Skip a pull request that has no AWS secrets
+        id: skip
+        if: github.event_name == 'pull_request' && env.AWS_ROLE_ARN == ''
+        run: |
+          echo "::warning::No AWS secrets, so the real AWS test did not run"
+          echo "skip=true" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/checkout@v7
+        if: steps.skip.outputs.skip != 'true'
+
+      - uses: actions/setup-python@v7
+        if: steps.skip.outputs.skip != 'true'
+        with:
+          python-version: "3.13"
+
+      - name: Sign in to AWS
+        if: steps.skip.outputs.skip != 'true'
+        uses: aws-actions/configure-aws-credentials@v6
+        with:
+          role-to-assume: ${{ env.AWS_ROLE_ARN }}
+          aws-region: ${{ secrets.AWS_REGION }}
+
+      - name: Test against AWS
+        if: steps.skip.outputs.skip != 'true'
+        run: |
+          pip install -q -e ".[test]"
+          python examples/aws.py
+
   build:
+    needs: [test, aws]
+    # Runs even when the tests fail, so that requiring this one check also requires the tests.
+    # A skipped required check would count as passed.
+    if: always()
     runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.version.outputs.version }}
     steps:
+      - name: Stop if the tests did not pass
+        if: needs.test.result != 'success' || needs.aws.result != 'success'
+        run: exit 1
+
       - uses: actions/checkout@v7
 
       - uses: actions/setup-python@v7
@@ -39,10 +111,11 @@ jobs:
           python -m build
           python -m twine check --strict dist/*
 
-      - name: Check the built package imports
+      # Runs against the built package. A failure here stops the publish job.
+      - name: Run the local example against the built package
         run: |
-          pip install -q --no-deps dist/*.whl
-          python -c "import silverlining; print(silverlining.__version__)"
+          pip install -q dist/*.whl
+          python examples/local.py
 
       - uses: actions/upload-artifact@v7
         with:

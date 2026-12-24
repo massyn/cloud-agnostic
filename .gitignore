@@ -6,3 +6,7 @@ dist/
 build/
 *.egg-info/
 __pycache__/
+site/
+# Encrypted local secrets and their lock files
+*.enc
+*.enc.lock
