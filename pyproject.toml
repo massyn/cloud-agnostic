@@ -14,8 +14,8 @@ authors = [{ name = "Phil Massyn" }]
 dependencies = ["cryptography>=51.0.1"]
 
 [project.optional-dependencies]
-aws = ["boto3>=1.34"]
-test = ["boto3>=1.34", "moto[s3,ssm,secretsmanager]>=5", "pytest>=9.2.0", "python-dotenv>=1.2.4"]
+aws = ["boto3>=1.45.6"]
+test = ["boto3>=1.45.6", "moto[s3,ssm,secretsmanager]>=5", "pytest>=9.2.0", "python-dotenv>=1.2.4"]
 
 [tool.setuptools.package-data]
 silverlining = ["py.typed"]
