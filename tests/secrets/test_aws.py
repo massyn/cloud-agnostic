@@ -51,3 +51,34 @@ def test_no_region(monkeypatch):
     monkeypatch.delenv("AWS_REGION", raising=False)
     with pytest.raises(silverlining.ConfigError):
         silverlining.connect(secrets="ssm:///app/")
+
+
+def _stale_reads(secrets, monkeypatch, count):
+    """Make reads refuse *count* times, as AWS does while a restore is still spreading."""
+    real_get = secrets._client.get_secret_value
+    left = [count]
+
+    def stale(**kwargs):
+        if left[0]:
+            left[0] -= 1
+            raise ClientError({"Error": {"Code": "InvalidRequestException"}}, "GetSecretValue")
+        return real_get(**kwargs)
+
+    monkeypatch.setattr(secrets._client, "get_secret_value", stale)
+    monkeypatch.setattr("silverlining.secrets.aws.time.sleep", lambda seconds: None)
+
+
+def test_read_waits_out_a_stale_restore(aws, monkeypatch):
+    secrets = silverlining.connect(secrets="secretsmanager:///app/").secrets
+    secrets.set("a", "1")
+    _stale_reads(secrets, monkeypatch, 3)
+    assert secrets.get("a") == "1"
+
+
+def test_read_gives_up_eventually(aws, monkeypatch):
+    secrets = silverlining.connect(secrets="secretsmanager:///app/").secrets
+    secrets.set("a", "1")
+    _stale_reads(secrets, monkeypatch, 1_000_000)
+    monkeypatch.setattr("silverlining.secrets.aws._SETTLE_SECONDS", 0.05)
+    with pytest.raises(silverlining.SilverliningError):
+        secrets.get("a")

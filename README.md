@@ -70,6 +70,7 @@ Deleting a file or secret that does not exist is not an error.
 ## Developing
 
 ```bash
+git config core.hooksPath .githooks  # once per clone: rejects AI attribution in commits
 pip install -e ".[test]"
 pytest                    # every backend, with AWS faked
 python examples/local.py  # local disk

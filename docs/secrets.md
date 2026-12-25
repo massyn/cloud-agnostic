@@ -74,6 +74,8 @@ Each secret is a Secrets Manager secret named under the path, such as `app/db-pa
 - `delete()` schedules the secret for deletion with AWS's default 30-day recovery window. During that time
   `get()` raises `NotFoundError`, and `set()` restores the secret before writing the new value. If that
   write then fails, the restored secret is deleted again, so the old value is not left readable.
+- AWS is eventually consistent: a change can take a few seconds to show everywhere. After a restore,
+  silverlining waits (up to about 20 seconds) until the secret can be read.
 - silverlining does not choose a KMS key. Secrets use the account's default key.
 
 Choose this if your compliance rules call for Secrets Manager. silverlining does not set up automatic

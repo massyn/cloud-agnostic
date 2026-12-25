@@ -3,7 +3,8 @@
 Credentials and region come from the usual AWS settings.
 """
 
-from collections.abc import Iterator
+import time
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 
 import boto3
@@ -27,6 +28,9 @@ from ..errors import (
 )
 from ..names import check_name
 from .base import Secrets
+
+# How long to wait for Secrets Manager to show a restore. Its reads lag behind its writes.
+_SETTLE_SECONDS = 20.0
 
 _DENIED = {
     "AccessDeniedException",
@@ -115,6 +119,9 @@ class SecretsManagerSecrets(Secrets):
 
     Delete keeps the AWS recovery window (30 days). Until it ends the secret reads as not found,
     and setting it again restores it first.
+
+    AWS is eventually consistent here: a change can take a few seconds to show everywhere. A restore
+    is waited for, because until it shows, the secret reads as deleted.
     """
 
     def __init__(self, rest: str) -> None:
@@ -133,7 +140,9 @@ class SecretsManagerSecrets(Secrets):
         secret = self._prefix + name
         with _errors(secret):
             try:
-                response = self._client.get_secret_value(SecretId=secret)
+                response = self._current(
+                    secret, lambda: self._client.get_secret_value(SecretId=secret)
+                )
             except ClientError as err:
                 if self._scheduled_for_deletion(secret, err):
                     raise NotFoundError(f"Not found: {secret} is scheduled for deletion") from err
@@ -142,11 +151,43 @@ class SecretsManagerSecrets(Secrets):
             raise SilverliningError(f"{secret} holds binary data, not a string")
         return response["SecretString"]
 
+    def _current(self, secret: str, call: Callable[[], dict]) -> dict:
+        """Run *call*, repeating it while AWS refuses a secret that is not marked for deletion.
+
+        That happens just after a restore, on a server which has not seen it yet.
+        """
+        deadline = time.monotonic() + _SETTLE_SECONDS
+        pause = 0.2
+        while True:
+            try:
+                return call()
+            except ClientError as err:
+                if err.response.get("Error", {}).get("Code") != "InvalidRequestException":
+                    raise
+                if self._scheduled_for_deletion(secret, err) or time.monotonic() > deadline:
+                    raise
+            time.sleep(pause)
+            pause = min(pause * 2, 2.0)
+
+    def _wait_until_readable(self, secret: str) -> None:
+        """After a restore, wait so that a get straight after this set finds the secret."""
+        deadline = time.monotonic() + _SETTLE_SECONDS
+        pause = 0.2
+        while time.monotonic() < deadline:
+            try:
+                self._client.get_secret_value(SecretId=secret)
+                return
+            except ClientError as err:
+                if err.response.get("Error", {}).get("Code") != "InvalidRequestException":
+                    raise
+            time.sleep(pause)
+            pause = min(pause * 2, 2.0)
+
     def _set(self, name: str, value: str) -> None:
         secret = self._prefix + name
         with _errors(secret):
             try:
-                self._put(secret, value)
+                self._current(secret, lambda: self._put(secret, value))
             except ClientError as err:
                 if err.response.get("Error", {}).get("Code") == "ResourceNotFoundException":
                     self._create(secret, value)
@@ -174,13 +215,14 @@ class SecretsManagerSecrets(Secrets):
             # Delete it again, or the old value would be readable.
             self._client.delete_secret(SecretId=secret)
             raise
+        self._wait_until_readable(secret)
 
     def _delete(self, name: str) -> None:
         secret = self._prefix + name
         try:
             with _errors(secret):
                 try:
-                    self._client.delete_secret(SecretId=secret)
+                    self._current(secret, lambda: self._client.delete_secret(SecretId=secret))
                 except ClientError as err:
                     if not self._scheduled_for_deletion(secret, err):
                         raise
