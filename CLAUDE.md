@@ -151,7 +151,9 @@ in `pyproject.toml` above the published one.
 `.github/scripts/set_version.py` sets the version in the build only, so the number in the repository
 can be behind PyPI.
 
-Dependabot pull requests are merged automatically, so `build` should be a required check on `main`.
+Dependabot pull requests are merged automatically. `main` requires both `build`, so a failing build
+cannot be merged, and `auto-merge`, so the merge happens while that job is running and the branch is
+deleted.
 
 ## Writing
 

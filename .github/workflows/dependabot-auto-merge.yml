@@ -2,28 +2,66 @@ name: Dependabot auto-merge
 on: pull_request
 
 permissions:
+  actions: read
   contents: write
   pull-requests: write
 
+# A rebase by Dependabot starts again on the new commit.
+concurrency:
+  group: auto-merge-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
 jobs:
+  # Waits for every other workflow on this commit, and turns auto-merge on only if they all pass.
+  # Require this check on main: the merge then happens as the job ends, while its token is still
+  # valid, and GitHub deletes the branch.
   auto-merge:
     runs-on: ubuntu-latest
     if: github.actor == 'dependabot[bot]'
+    timeout-minutes: 30
     steps:
       - uses: actions/github-script@v9
         with:
           script: |
+            const pull = context.payload.pull_request;
+            const pause = () => new Promise((resolve) => setTimeout(resolve, 20000));
+
+            // Workflow runs, not checks: a job that needs another has no check until it starts.
+            const otherRuns = async () => {
+              const runs = await github.paginate(github.rest.actions.listWorkflowRunsForRepo, {
+                ...context.repo, head_sha: pull.head.sha, per_page: 100,
+              });
+              const latest = new Map();
+              for (const run of runs.sort((a, b) => a.id - b.id)) {
+                if (run.name !== context.workflow) latest.set(`${run.workflow_id} ${run.event}`, run);
+              }
+              return [...latest.values()];
+            };
+
+            let runs;
+            do {
+              await pause(); // Also gives the other workflows time to be listed.
+              runs = await otherRuns();
+            } while (runs.some((run) => run.status !== 'completed'));
+
+            const failed = runs.filter((run) => !['success', 'skipped', 'neutral'].includes(run.conclusion));
+            if (failed.length) {
+              core.setFailed(`Not merging, these did not pass: ${failed.map((run) => run.name).join(', ')}`);
+              return;
+            }
+
             await github.rest.pulls.createReview({
               owner: context.repo.owner,
               repo: context.repo.repo,
-              pull_number: context.payload.pull_request.number,
+              pull_number: pull.number,
               event: 'APPROVE'
             });
             await github.graphql(`
-              mutation($pullRequestId: ID!) {
+              mutation($pullRequestId: ID!, $head: GitObjectID!) {
                 enablePullRequestAutoMerge(input: {
                   pullRequestId: $pullRequestId,
+                  expectedHeadOid: $head,
                   mergeMethod: SQUASH
                 }) { clientMutationId }
-              }`, { pullRequestId: context.payload.pull_request.node_id }
+              }`, { pullRequestId: pull.node_id, head: pull.head.sha }
             );
