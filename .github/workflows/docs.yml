@@ -23,12 +23,12 @@ jobs:
         with:
           python-version: "3.13"
 
-      - name: Install MkDocs
-        run: pip install -q mkdocs==1.6.1
+      - name: Install Zensical
+        run: pip install -q zensical==0.1.8
 
       # --strict turns warnings, such as a broken link or a page missing from the nav, into failures.
       - name: Build the site
-        run: mkdocs build --strict
+        run: zensical build --clean --strict
 
       - name: Configure GitHub Pages
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
