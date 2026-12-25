@@ -1,0 +1,174 @@
+name: Publish to PyPI
+
+# A pull request builds and checks the package. A push to main also publishes it.
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+# One release at a time, so two pushes cannot pick the same version number.
+concurrency:
+  group: publish-${{ github.ref }}
+
+jobs:
+  # Every backend's behaviour, with AWS faked. The oldest and newest Python supported.
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        python-version: ["3.10", "3.15"]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Install
+        run: pip install -q -e ".[test]"
+
+      - name: Test
+        run: pytest -q
+
+  # The same calls against real AWS, as the role made by etc/aws-test-stack.yaml.
+  aws:
+    needs: test
+    runs-on: ubuntu-latest
+    # Runs share one Secrets Manager name, so take turns.
+    concurrency:
+      group: aws-test
+    permissions:
+      contents: read
+      id-token: write # To assume the AWS role through OIDC.
+    env:
+      AWS_ROLE_ARN: ${{ secrets.AWS_ROLE_ARN }}
+      SILVERLINING_TEST_BUCKET: ${{ secrets.SILVERLINING_TEST_BUCKET }}
+    steps:
+      # Dependabot and forks are not given secrets. A push to main always is, so it must pass.
+      - name: Skip a pull request that has no AWS secrets
+        id: skip
+        if: github.event_name == 'pull_request' && env.AWS_ROLE_ARN == ''
+        run: |
+          echo "::warning::No AWS secrets, so the real AWS test did not run"
+          echo "skip=true" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/checkout@v7
+        if: steps.skip.outputs.skip != 'true'
+
+      - uses: actions/setup-python@v7
+        if: steps.skip.outputs.skip != 'true'
+        with:
+          python-version: "3.13"
+
+      - name: Sign in to AWS
+        if: steps.skip.outputs.skip != 'true'
+        uses: aws-actions/configure-aws-credentials@v6
+        with:
+          role-to-assume: ${{ env.AWS_ROLE_ARN }}
+          aws-region: ${{ secrets.AWS_REGION }}
+
+      - name: Test against AWS
+        if: steps.skip.outputs.skip != 'true'
+        run: |
+          pip install -q -e ".[test]"
+          python examples/aws.py
+
+  build:
+    needs: [test, aws]
+    # Runs even when the tests fail, so that requiring this one check also requires the tests.
+    # A skipped required check would count as passed.
+    if: always()
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - name: Stop if the tests did not pass
+        if: needs.test.result != 'success' || needs.aws.result != 'success'
+        run: exit 1
+
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+
+      - name: Set the version
+        id: version
+        run: |
+          python .github/scripts/set_version.py
+          version=$(grep -oP '(?<=__version__ = ")[^"]+' src/silverlining/__init__.py)
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - name: Build and check the package
+        run: |
+          pip install -q build twine
+          python -m build
+          python -m twine check --strict dist/*
+
+      # Runs against the built package. A failure here stops the publish job.
+      - name: Run the local example against the built package
+        run: |
+          pip install -q dist/*.whl
+          python examples/local.py
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: dist
+          path: dist/
+
+  publish:
+    needs: build
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    environment: release
+    # Trusted publishing: PyPI accepts a short-lived token from GitHub, so no API token is stored.
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: dist
+          path: dist/
+
+      - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
+
+  # A separate job, so that a failed build, which skips publish, is still reported.
+  notify:
+    needs: [build, publish]
+    if: >-
+      always() && github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+      (needs.publish.result == 'success' || contains(needs.*.result, 'failure'))
+    runs-on: ubuntu-latest
+    permissions: {}
+    steps:
+      - name: Notify ntfy (success)
+        if: needs.publish.result == 'success'
+        continue-on-error: true
+        env:
+          NTFY_BUILD: ${{ secrets.NTFY_BUILD }}
+          VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          curl -fsS --max-time 20 \
+            -H "Title: silverlining" \
+            -H "Tags: white_check_mark" \
+            -d "Publish succeeded: ${VERSION} is on PyPI" \
+            "https://ntfy.sh/${NTFY_BUILD}"
+
+      - name: Notify ntfy (failure)
+        if: needs.publish.result != 'success'
+        continue-on-error: true
+        env:
+          NTFY_BUILD: ${{ secrets.NTFY_BUILD }}
+        run: |
+          curl -fsS --max-time 20 \
+            -H "Title: silverlining" \
+            -H "Priority: high" \
+            -H "Tags: rotating_light" \
+            -d "Publish failed: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}" \
+            "https://ntfy.sh/${NTFY_BUILD}"

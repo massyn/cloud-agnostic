@@ -1,0 +1,16 @@
+site_name: silverlining
+site_url: https://massyn.github.io/silverlining/
+site_description: Cloud storage and secrets for Python apps, chosen by settings rather than code
+repo_url: https://github.com/massyn/silverlining
+docs_dir: docs
+
+theme:
+  name: mkdocs
+
+nav:
+  - Overview: index.md
+  - Getting started: getting-started.md
+  - Storage: storage.md
+  - Secrets: secrets.md
+  - Errors: errors.md
+  - Testing: testing.md

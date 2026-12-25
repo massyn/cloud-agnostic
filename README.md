@@ -1,86 +1,102 @@
-# cloud-agnostic
-Generic library to abstract common cloud API calls
+# silverlining
 
-## Overview
+One set of calls for the cloud services a running app talks to, so it can move between platforms.
 
-### What is Cloud Agnostic?
+This is an early release, with storage and secrets on local disk and AWS. Google Cloud, Azure,
+notifications, email, queues and AI are planned.
 
-Everything was fine when I purely developed on AWS, but then my clients started asking to move code to other platforms.  Many of my Python scripts had hard-coded `boto3` references, making the code impossible to run on another platform.  The use of `docker` containers however makes the transporting of software in a container much easier.  The challenge however is that the business logic part of the code still needed to interact with the cloud backend in some shape or form.  That's where CloudAgnostic comes in.
+Documentation: https://massyn.github.io/silverlining/
 
-CloudAgnostic creates an abstraction layer between the Cloud SDK tools, and your software, thus negating the need for you to write code for AWS, GCP and Azure.  You simply make the call, and provided the parameters have been provided, CloudAgnostic will make the call for you.
-
-## But there's hardly anything in it?!!
-
-This is a brand new project.  As I need things, I add them in.
-
-* Found a bug?  Raise an [issue](https://github.com/massyn/cloud-agnostic/issues/new)
-* Want to add a new feature?  Submit a PR!
-
-## Keeping it simple
-
-Each cloud platform has their own nuances in how they operate.  Not every possible scenario could always be accounted for, but we'll try.  The goal will be to "keep it simple".  Instead of building a function that can do everything, we'll build a function that does just one thing.  For example, you want to write a blob to a storage account, use the `write` function.  It takes just two parameters, the `target`, and the `body`.  Your software need to keep some variable somewhere to say what the target should be (ie `s3://bucket/key.txt`).  If you port your software to another platform, you just have to account for this variable.  Anywhere in your code where you call `CA.write(target,body)`, it will write to that storage account, regardless of what the platform is.
-
-## This is too complicated.  Just use boto3!
-
-I believe there will be use-cases where you may have to use the vendor SDK instead of CloudAgnostic simply because your own requirements may be more complex than what CloudAgnostic can offer you.
-
-If however you do find an opportunity to expand the usage of CloudAgnostic to support your particular use case, you can always create a Pull Request and include your code to the project, or head on over to the [discussion](https://github.com/massyn/cloud-agnostic/discussions/categories/ideas) forum to share your ideas.
-
-## Functions
-
-|**Function**|**What it does**|**Local**|**AWS**|**Azure**|**GCP**|
-|--|--|--|--|--|--|
-|`alert`|Sends a message|![slack](https://img.shields.io/badge/slack-00B050)|![SNS](https://img.shields.io/badge/sns-00B050)|![no](https://img.shields.io/badge/no-C00000)|![no](https://img.shields.io/badge/no-C00000)|
-|`list`|List the contents of a storage account|![no](https://img.shields.io/badge/no-C00000)|![no](https://img.shields.io/badge/no-C00000)|![no](https://img.shields.io/badge/no-C00000)|![no](https://img.shields.io/badge/no-C00000)|
-|`read`|Reads from blob storage|![local disk](https://img.shields.io/badge/local%20disk-00B050)|![s3 bucket](https://img.shields.io/badge/s3-00B050)|![no](https://img.shields.io/badge/no-C00000)|![no](https://img.shields.io/badge/no-C00000)|
-|`write`|Writes a blob to storage|![local disk](https://img.shields.io/badge/local%20disk-00B050)|![s3 bucket](https://img.shields.io/badge/s3-00B050)|![no](https://img.shields.io/badge/no-C00000)|![gs](https://img.shields.io/badge/gs-00B050)|
-|`secret`|Retrieves a secret|![no](https://img.shields.io/badge/no-C00000)|![secretsmanager](https://img.shields.io/badge/secretsmanager-00B050)|![no](https://img.shields.io/badge/no-C00000)|![no](https://img.shields.io/badge/no-C00000)|
-
-
-## Installation
+## Install
 
 ```bash
-$ git clone https://github.com/massyn/cloud-agnostic
-$ pip install -r cloud-agnostic/requirements.txt
+pip install silverlining          # local disk
+pip install "silverlining[aws]"   # and AWS
 ```
 
-## Examples
-
-### Write a file
+## Use
 
 ```python
-from cloudagnostic import CloudAgnostic
-CA = CloudAgnostic()
+import silverlining
 
-CA.write('s3://bucket/key.txt','hello world')   # AWS S3
-CA.write('gs://bucket/key.txt','hello world')   # Google
-CA.write('/tmp/key.txt','hello world')  # local file
+cloud = silverlining.connect(storage="s3://acme-raw", secrets="ssm:///app/")
+
+cloud.storage.write("2026/assets.csv", b"id,name\n")               # default bucket
+cloud.storage.write("june.csv", b"total\n", bucket="acme-reports")  # another bucket
+data = cloud.storage.read("2026/assets.csv")
+names = cloud.storage.list("2026/")
+cloud.storage.delete("2026/assets.csv")
+
+cloud.secrets.set("db-password", "value")
+password = cloud.secrets.get("db-password")
+cloud.secrets.delete("db-password")
 ```
 
-### Send an alert
+[`examples/local.py`](examples/local.py) is a complete example that runs with no cloud account.
 
-**Slack**
+## Settings
 
-```python
-from cloudagnostic import CloudAgnostic
-CA = CloudAgnostic(alert = 'https://hooks.slack.com/services/.....')
-CA.alert('INFO','hello world')
+Leave the arguments off and `connect()` reads the environment, so moving an app to another platform
+needs no code change.
+
+| Variable | Local disk | AWS |
+|---|---|---|
+| `SILVERLINING_STORAGE` | `file://./data` | `s3://bucket` or `s3://bucket/folder` |
+| `SILVERLINING_SECRETS` | `file://./secrets.enc` | `ssm:///app/` or `secretsmanager:///app/` |
+
+- **Local secrets** are kept in an encrypted file, for development and demos. Set
+  `SILVERLINING_SECRETS_KEY` to the passphrase.
+- **AWS** credentials and region come from the usual AWS settings, such as an IAM role or
+  `AWS_REGION`.
+- **Secret names** are up to 127 lowercase letters, digits and hyphens, so they work on every platform.
+- **Secret values** are 1 to 4,096 bytes with no `{{`.
+- **File names** cannot hold control characters or `< > : " | ? * \`, end a part with a dot or space,
+  or use a Windows device name such as `NUL`.
+- **Secrets Manager** keeps a deleted secret for 30 days. It reads as not found, and setting it again
+  restores it. The role needs `secretsmanager:GetSecretValue`, `PutSecretValue`, `CreateSecret`,
+  `DeleteSecret`, `DescribeSecret` and `RestoreSecret`.
+- **Buckets:** `bucket=` takes a plain name. A folder in the default setting does not apply to another
+  bucket. It must already exist. On local disk a bucket is a folder beside the default one. Never
+  take `bucket=` from user input.
+
+## Errors
+
+Every backend raises the same errors: `NotFoundError`, `AccessDeniedError`, `InvalidNameError`,
+`InvalidValueError` and `ConfigError`, all based on `SilverliningError`. The cloud SDK's own error is
+kept as the cause.
+
+Deleting a file or secret that does not exist is not an error.
+
+## Developing
+
+```bash
+pip install -e ".[test]"
+pytest                    # every backend, with AWS faked
+python examples/local.py  # local disk
+python examples/aws.py    # real AWS
 ```
 
-**AWS SNS**
+`examples/aws.py` uses your own AWS sign-in, and reads the region and test bucket from `.env` (see
+[`.env.example`](.env.example)).
 
-```python
-from cloudagnostic import CloudAgnostic
-CA = CloudAgnostic(alert = 'arn:aws:sns:ap-southeast-2:000000000000:mytopic')
-CA.alert('INFO','hello world')
+[`etc/aws-test-stack.yaml`](etc/aws-test-stack.yaml) creates the test bucket and the role GitHub
+Actions assumes through OIDC:
+
+```bash
+aws cloudformation deploy --template-file etc/aws-test-stack.yaml --stack-name silverlining-test --capabilities CAPABILITY_IAM
+aws cloudformation describe-stacks --stack-name silverlining-test --query "Stacks[0].Outputs"
 ```
 
-### Secret
+Save the outputs as the GitHub Actions secrets `AWS_ROLE_ARN`, `AWS_REGION` and
+`SILVERLINING_TEST_BUCKET`. Add `--parameter-overrides CreateOidcProvider=false` if the account
+already has a GitHub OIDC provider.
 
-```python
-from cloudagnostic import CloudAgnostic
-CA = CloudAgnostic()
+## Releasing
 
-x = CA.secret('arn:aws:secretsmanager:ap-southeast-2:000000000000:secret:yyyyy')    # AWS Secrets Manager
-```
+Every push to `main` publishes to PyPI with the next patch number, once the tests, the real AWS check
+and `examples/local.py` have passed. For a minor or major release, raise `version` in
+`pyproject.toml` above the published one. The workflow sets `__version__` to match when it builds.
 
+## Licence
+
+[MIT](LICENSE)

@@ -1,5 +1,0 @@
-requests
-boto3
-google.cloud
-google.cloud.storage
-urllib3>=2.8.1 # not directly required, pinned by Snyk to avoid a vulnerability
