@@ -9,6 +9,7 @@ itself. The release workflow runs it.
 """
 
 import os
+import time
 import uuid
 
 from dotenv import load_dotenv
@@ -24,10 +25,22 @@ def check(condition: bool, message: str) -> None:
 
 
 def check_missing(call, message: str) -> None:
-    try:
-        call()
-    except silverlining.NotFoundError:
-        return
+    def is_missing() -> bool:
+        try:
+            call()
+        except silverlining.NotFoundError:
+            return True
+        return False
+
+    check_soon(is_missing, message)
+
+
+def check_soon(condition, message: str) -> None:
+    """AWS can take a few seconds to show a change everywhere."""
+    for _ in range(20):
+        if condition():
+            return
+        time.sleep(1)
     check(False, message)
 
 
@@ -56,7 +69,7 @@ def secrets_check(url: str, name: str) -> None:
     try:
         secrets.set(name, "one")
         secrets.set(name, "two")
-        check(secrets.get(name) == "two", "get did not return the latest value")
+        check_soon(lambda: secrets.get(name) == "two", "get did not return the latest value")
     finally:
         secrets.delete(name)
     secrets.delete(name)
